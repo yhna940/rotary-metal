@@ -38,6 +38,53 @@ struct RotaryParams {
   Side q, k;
 };
 
+struct FastParams {
+  uint32_t R, P, xr, xt, hq, ht, S;
+  float sign;
+  uint32_t q[3], k[3], oq[3], ok[3], c[2], s[2];
+};
+
+// Fills `f` and returns true if the fast kernel applies: last dims contiguous, strides and
+// offsets multiples of 4, cos and sin shared by all heads, q and k with the same batch and
+// sequence sizes, and all offsets within 32 bits.
+// Returns the vector width W (8 or 4), or 0 for the generic kernel.
+int fast_params(const at::Tensor &q, const at::Tensor &k, const at::Tensor &oq,
+                const at::Tensor &ok, const at::Tensor &cos, const at::Tensor &sin, int64_t R,
+                FastParams &f) {
+  const int64_t D = q.size(3), P = D - 2 * R;
+  if (R % 4 || P % 4 || q.numel() == 0) return 0;
+  const int W = R % 8 == 0 && P % 8 == 0 ? 8 : 4;
+  const bool has_k = k.numel() > 0;
+  if (has_k && (k.size(0) != q.size(0) || k.size(2) != q.size(2))) return 0;
+  // Vector loads need 4-element alignment; W = 8 is two of them.
+  auto ok_tensor = [](const at::Tensor &t) {
+    if (t.stride(3) != 1 || t.storage_offset() % 4) return false;
+    int64_t span = 1;
+    for (int d = 0; d < 4; ++d) {
+      if (d < 3 && t.size(d) > 1 && t.stride(d) % 4) return false;
+      span += (t.size(d) - 1) * t.stride(d);
+    }
+    return span + 4 < (int64_t(1) << 31);
+  };
+  for (const at::Tensor *t : {&q, &oq}) if (!ok_tensor(*t)) return 0;
+  if (has_k) for (const at::Tensor *t : {&k, &ok}) if (!ok_tensor(*t)) return 0;
+  const std::vector<int64_t> shape = {q.size(0), 1, q.size(2), R};
+  for (const at::Tensor *t : {&cos, &sin}) {
+    if (t->size(1) != 1) return 0;
+    if (!ok_tensor(t->expand(shape))) return 0;
+  }
+  const at::Tensor c = cos.expand(shape), s = sin.expand(shape);
+  f.R = R; f.P = P; f.xr = R / W; f.xt = R / W + P / W; f.S = q.size(2);
+  f.hq = q.size(1); f.ht = q.size(1) + (has_k ? k.size(1) : 0);
+  if (int64_t(q.size(0)) * f.ht > UINT32_MAX) return 0;
+  for (int d = 0; d < 3; ++d) {
+    f.q[d] = q.stride(d); f.oq[d] = oq.stride(d);
+    f.k[d] = has_k ? k.stride(d) : 0; f.ok[d] = has_k ? ok.stride(d) : 0;
+  }
+  f.c[0] = c.stride(0); f.c[1] = c.stride(2); f.s[0] = s.stride(0); f.s[1] = s.stride(2);
+  return W;
+}
+
 id<MTLLibrary> library() {
   static id<MTLLibrary> lib = nil;
   static std::once_flag once;
@@ -136,15 +183,26 @@ std::tuple<at::Tensor, at::Tensor> rotary_mps(const at::Tensor &q, const at::Ten
   p.D = static_cast<uint32_t>(D);
   p.R = static_cast<uint32_t>(R);
   p.sign = conj ? -1.0f : 1.0f;
-  p.q = make_side(q, oq, cos, sin, R);
-  p.k = make_side(k, ok, cos, sin, R);
+  FastParams f{};
+  const int W = fast_params(q, k, oq, ok, cos, sin, R, f);
+  const bool fast = W > 0;
+  f.sign = p.sign;
+  if (!fast) {
+    p.q = make_side(q, oq, cos, sin, R);
+    p.k = make_side(k, ok, cos, sin, R);
+  } else {
+    p.q.z = f.hq * q.size(0);  // only for the early exit below
+    p.q.n2 = f.S;
+  }
   const uint64_t zs = uint64_t(p.q.z) + p.k.z;
   const uint32_t rows = std::max(p.q.z ? p.q.n2 : 0u, p.k.z ? p.k.n2 : 0u);
   if (zs == 0 || rows == 0 || D - R == 0) return {oq, ok};
 
-  id<MTLComputePipelineState> pso = pipeline(std::string("rotary_") + tag(q.scalar_type()) + "_" +
-                                             tag(cos.scalar_type()) + "_" + tag(odt));
-  const NSUInteger width = static_cast<NSUInteger>(D - R);
+  id<MTLComputePipelineState> pso = pipeline(std::string(fast ? (W == 8 ? "rotary_vec8_" : "rotary_vec4_") : "rotary_") +
+                                             tag(q.scalar_type()) + "_" + tag(cos.scalar_type()) +
+                                             "_" + tag(odt));
+  const NSUInteger width = fast ? f.xt : static_cast<NSUInteger>(D - R);
+  const NSUInteger depth = fast ? NSUInteger(q.size(0)) * f.ht : NSUInteger(zs);
   const NSUInteger maxt = pso.maxTotalThreadsPerThreadgroup;
   const NSUInteger tx = std::min<NSUInteger>(width, 64);
   const NSUInteger ty = std::max<NSUInteger>(1, std::min<NSUInteger>(rows, maxt / tx / 4));
@@ -162,8 +220,9 @@ std::tuple<at::Tensor, at::Tensor> rotary_mps(const at::Tensor &q, const at::Ten
       set_tensor(enc, sin, 3);
       set_tensor(enc, qout, 4);
       set_tensor(enc, kout, 5);
-      [enc setBytes:&p length:sizeof(p) atIndex:6];
-      [enc dispatchThreads:MTLSizeMake(width, rows, zs) threadsPerThreadgroup:MTLSizeMake(tx, ty, 1)];
+      if (fast) [enc setBytes:&f length:sizeof(f) atIndex:6];
+      else [enc setBytes:&p length:sizeof(p) atIndex:6];
+      [enc dispatchThreads:MTLSizeMake(width, rows, depth) threadsPerThreadgroup:MTLSizeMake(tx, ty, 1)];
     }
   });
   return {oq, ok};

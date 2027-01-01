@@ -64,11 +64,77 @@ kernel void rotary(device const I *q [[buffer(0)]],
   }
 }
 
-// Names are rotary_<input>_<cos>_<output>.
+// Fast path for the common layout: last dim contiguous, everything aligned to W elements,
+// 32-bit offsets, cos and sin shared by all heads. Each thread handles W pairs (or W
+// pass-through entries) of one row. W is 8 when the sizes allow it, else 4.
+struct FastParams {
+  uint R, P;         // rotated pairs, pass-through entries
+  uint xr, xt;       // threads per row for the rotated part, and in total
+  uint hq, ht;       // q heads, q + k heads
+  uint S;
+  float sign;
+  uint q[3], k[3], oq[3], ok[3], c[2], s[2];  // strides of dims 0..2 (cos, sin: 0 and 2)
+};
+
+template <typename T>
+inline float4 load4(device const T *p) { return float4(*(device const vec<T, 4> *)p); }
+template <typename T>
+inline void store4(device T *p, float4 v) { *(device vec<T, 4> *)p = vec<T, 4>(v); }
+
+template <typename I, typename C, typename O, uint W>
+kernel void rotary_vec(device const I *q [[buffer(0)]],
+                       device const I *k [[buffer(1)]],
+                       device const C *cos_ [[buffer(2)]],
+                       device const C *sin_ [[buffer(3)]],
+                       device O *oq [[buffer(4)]],
+                       device O *ok [[buffer(5)]],
+                       constant FastParams &p [[buffer(6)]],
+                       uint3 gid [[thread_position_in_grid]]) {
+  const uint t = gid.x, pos = gid.y, b = gid.z / p.ht, h = gid.z % p.ht;
+  if (t >= p.xt || pos >= p.S) return;
+  const bool is_q = h < p.hq;
+  const uint hh = is_q ? h : h - p.hq;
+  device const I *x = is_q ? q + b * p.q[0] + hh * p.q[1] + pos * p.q[2]
+                           : k + b * p.k[0] + hh * p.k[1] + pos * p.k[2];
+  device O *o = is_q ? oq + b * p.oq[0] + hh * p.oq[1] + pos * p.oq[2]
+                     : ok + b * p.ok[0] + hh * p.ok[1] + pos * p.ok[2];
+  if (t < p.xr) {
+    const uint j = W * t;
+    device const C *cp = cos_ + b * p.c[0] + pos * p.c[1] + j;
+    device const C *sp = sin_ + b * p.s[0] + pos * p.s[1] + j;
+    float4 c[W / 4], s[W / 4];
+    for (uint u = 0; u < W / 4; ++u) {
+      c[u] = load4(cp + 4 * u);
+      s[u] = p.sign * load4(sp + 4 * u);
+    }
+    float4 a[W / 4], bb[W / 4];
+    for (uint u = 0; u < W / 4; ++u) {
+      a[u] = load4(x + j + 4 * u);
+      bb[u] = load4(x + p.R + j + 4 * u);
+    }
+    for (uint u = 0; u < W / 4; ++u) {
+      store4(o + j + 4 * u, a[u] * c[u] - bb[u] * s[u]);
+      store4(o + p.R + j + 4 * u, bb[u] * c[u] + a[u] * s[u]);
+    }
+  } else {
+    const uint d = 2 * p.R + W * (t - p.xr);
+    for (uint u = 0; u < W / 4; ++u) store4(o + d + 4 * u, load4(x + d + 4 * u));
+  }
+}
+
+// Names are rotary_<input>_<cos>_<output> and rotary_vec<W>_<input>_<cos>_<output>.
 #define INST(I, IN, C, CN, O, ON)                                                          \
   template [[host_name("rotary_" #IN "_" #CN "_" #ON)]] kernel void rotary<I, C, O>(      \
       device const I *, device const I *, device const C *, device const C *, device O *, \
-      device O *, constant RotaryParams &, uint3);
+      device O *, constant RotaryParams &, uint3);                                        \
+  template [[host_name("rotary_vec4_" #IN "_" #CN "_" #ON)]] kernel void                  \
+  rotary_vec<I, C, O, 4>(device const I *, device const I *, device const C *,            \
+                         device const C *, device O *, device O *, constant FastParams &, \
+                         uint3);                                                          \
+  template [[host_name("rotary_vec8_" #IN "_" #CN "_" #ON)]] kernel void                  \
+  rotary_vec<I, C, O, 8>(device const I *, device const I *, device const C *,            \
+                         device const C *, device O *, device O *, constant FastParams &, \
+                         uint3);
 #define INST_O(I, IN, C, CN) \
   INST(I, IN, C, CN, float, f32) INST(I, IN, C, CN, half, f16) INST(I, IN, C, CN, bfloat, bf16)
 #define INST_C(I, IN) \

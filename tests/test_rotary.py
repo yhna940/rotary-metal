@@ -78,6 +78,7 @@ SHAPES = [  # B, S, H, Hk, D
     (2, 33, 8, 1, 64),    # MQA
     (1, 5, 2, 2, 32),
     (2, 9, 6, 2, 80),
+    (2, 6, 4, 2, 40),     # R = 20: the 4-wide vector path
 ]
 
 
@@ -148,7 +149,7 @@ def test_broadcast_batch(rot, dtype):
 
 
 @pytest.mark.parametrize("dtype", DTYPES, ids=str)
-@pytest.mark.parametrize("rot_dim", [16, 32, 64])
+@pytest.mark.parametrize("rot_dim", [16, 24, 32, 64])
 def test_partial_rotary_phi(rot, dtype, rot_dim):
     """phi / mellum style: rotary on a strided slice of the head dim, the rest passed through."""
     q, k = qk(2, 17, 8, 8, 80, dtype)
@@ -168,7 +169,7 @@ def test_partial_rotary_phi(rot, dtype, rot_dim):
 
 
 @pytest.mark.parametrize("dtype", DTYPES, ids=str)
-@pytest.mark.parametrize("R", [8, 16, 32])
+@pytest.mark.parametrize("R", [8, 12, 16, 32])
 def test_apply_rotary_pass_through(rot, dtype, R):
     """apply_rotary: rotates the first 2R entries, copies the rest."""
     x = torch.randn(3, 7, 4, 64, device="mps").to(dtype)
@@ -309,3 +310,31 @@ def test_kernelize_transformers(rot):
             a.loss.backward(), b.loss.backward()
             for p, r in zip(m.parameters(), stock.parameters()):
                 assert torch.allclose(p.grad, r.grad, rtol=1e-3, atol=1e-5)
+
+
+@pytest.mark.parametrize("dtype", DTYPES, ids=str)
+@pytest.mark.parametrize("case", ["D36", "offset", "cos_per_head", "cos_strided"])
+def test_generic_path(rot, dtype, case):
+    """Layouts the vectorized path does not take: R not a multiple of 4, a misaligned start,
+    cos and sin that differ per head, cos and sin with a strided last dim."""
+    B, S, H, Hk, D = 2, 9, 4, 2, 36 if case == "D36" else 64
+    half = D // 2
+    q, k = qk(B, S, H, Hk, D, dtype)
+    if case == "offset":
+        big = torch.randn(B, S, H * D + 1, device="mps").to(dtype)
+        q = big[..., 1:].view(B, S, H, D).transpose(1, 2)
+        assert q.storage_offset() % 4
+    if case == "cos_per_head":
+        k = k.repeat_interleave(H // Hk, 1)
+        cos, sin = (t.view(B, H, S, D) for t in rope(B * H, S, D, dtype, seed=3))
+        ours = rot.functions.ops.rotary(q, k, cos[..., :half], sin[..., :half])
+        ref = [x * cos + rotate_half(x) * sin for x in (q, k)]
+        exact = [x * f64(cos) + rotate_half(x) * f64(sin) for x in (f64(q), f64(k))]
+        return check(ours, ref, exact, case)
+    cos, sin = rope(B, S, D, dtype)
+    if case == "cos_strided":
+        c2, s2 = (t.unsqueeze(1)[..., :half].repeat_interleave(2, -1) for t in (cos, sin))
+        ours = rot.functions.ops.rotary(q, k, c2[..., ::2], s2[..., ::2])
+    else:
+        ours = rot.apply_rotary_pos_emb(q, k, cos, sin)
+    check(ours, eager(q, k, cos, sin), eager(f64(q), f64(k), f64(cos), f64(sin)), case)
