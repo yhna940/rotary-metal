@@ -1,0 +1,36 @@
+{
+ "model": "qwen3-0.6b",
+ "rotary_calls": 28,
+ "compile": true,
+ "fwd_1x1024": {
+  "ms": {
+   "stock": 354.14,
+   "kernel": 354.27
+  },
+  "saving_pct_median_min_max": {
+   "kernel": [
+    -0.07,
+    -0.19,
+    0.04
+   ]
+  },
+  "logit_maxdiff": 0.0
+ },
+ "train_2x512": {
+  "ms": {
+   "stock": 1430.02,
+   "kernel": 1426.2
+  },
+  "saving_pct_median_min_max": {
+   "kernel": [
+    0.22,
+    0.09,
+    0.38
+   ]
+  },
+  "loss": {
+   "stock": 12.150325775146484,
+   "kernel": 12.150325775146484
+  }
+ }
+}
