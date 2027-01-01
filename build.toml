@@ -1,0 +1,27 @@
+[general]
+name = "rotary-metal"
+version = 0
+edition = 6
+license = "Apache-2.0"
+backends = ["metal"]
+
+[general.hub]
+repo-id = "yhna/rotary-metal"
+
+[torch]
+src = [
+    "torch-ext/torch_binding.cpp",
+    "torch-ext/torch_binding.h",
+]
+
+[kernel.rotary_metal]
+language = "cpp-metal"
+depends = ["torch"]
+include = [
+    "rotary-metal",
+    "torch-ext",
+]
+src = [
+    "rotary-metal/rotary_metal.mm",
+    "rotary-metal/rotary.metal",
+]
