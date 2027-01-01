@@ -1,0 +1,39 @@
+site_name: rotary-metal
+site_description: Rotary position embedding (RoPE) for Apple silicon with a backward pass and torch.compile support
+site_url: https://yhna940.github.io/rotary-metal/
+repo_url: https://github.com/yhna940/rotary-metal
+repo_name: yhna940/rotary-metal
+exclude_docs: requirements.txt
+strict: true
+
+theme:
+  name: material
+  font: false
+  icon:
+    repo: fontawesome/brands/github
+  features:
+    - navigation.footer
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle: {icon: material/brightness-7, name: Switch to dark mode}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle: {icon: material/brightness-4, name: Switch to light mode}
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc: {permalink: true}
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+nav:
+  - Overview and usage: index.md
+  - Support matrix: support.md
+  - Design: design.md
+  - Profiling and bottlenecks: profiling.md
+  - Benchmarks: benchmarks.md
+  - Limits: limits.md
+  - Version history: changelog.md
