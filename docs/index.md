@@ -13,6 +13,20 @@ In eager mode it saves 1 to 4.6% of a forward pass or training step on the two m
 100% of what removing rotary altogether would save. Under `torch.compile` it saves nothing: see
 [Limits](limits.md).
 
+## The Mac kernel set
+
+Each of these replaces one CUDA-only kernel that transformers loads from the Hub, or a layer it runs as PyTorch ops:
+
+| Kernel | Replaces | Models |
+|---|---|---|
+| [rotary-metal](https://yhna940.github.io/rotary-metal/) | rotary embedding | Llama, Qwen3, ... |
+| [gated-delta-metal](https://yhna940.github.io/gated-delta-metal/) | fla `chunk_gated_delta_rule`, `fused_recurrent_gated_delta_rule` | Qwen3.5, Qwen3-Next |
+| [rmsnormgated-metal](https://yhna940.github.io/rmsnormgated-metal/) | fla `FusedRMSNormGated`, Mamba2's gated norm | Qwen3.5, Qwen3-Next, Mamba2 |
+| [causal-conv1d-metal](https://yhna940.github.io/causal-conv1d-metal/) | `causal_conv1d_fn`, `causal_conv1d_update` | Mamba, Mamba2, Qwen3.5 |
+| [mamba2-scan-metal](https://yhna940.github.io/mamba2-scan-metal/) | mamba_ssm `mamba_chunk_scan_combined`, `selective_state_update` | Mamba2 |
+| [selective-scan-metal](https://yhna940.github.io/selective-scan-metal/) | mamba_ssm `selective_scan_fn`, `mamba_inner_fn` | Mamba |
+| [rmsnorm-metal](https://yhna940.github.io/rmsnorm-metal/) | RMSNorm layers | Llama, Qwen3, ... |
+
 ## Install
 
 ```bash

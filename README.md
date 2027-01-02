@@ -35,6 +35,14 @@ That is 80 to 100% of what skipping rotary altogether saves. The call itself is 
 eager. With the whole model under `torch.compile` there is no gain.
 [Why, and all other benchmarks](https://yhna940.github.io/rotary-metal/benchmarks/).
 
+Part of a set of Mac kernels for models that transformers runs with CUDA-only kernels:
+[gated-delta-metal](https://github.com/yhna940/gated-delta-metal),
+[rmsnormgated-metal](https://github.com/yhna940/rmsnormgated-metal),
+[causal-conv1d-metal](https://github.com/yhna940/causal-conv1d-metal),
+[mamba2-scan-metal](https://github.com/yhna940/mamba2-scan-metal),
+[selective-scan-metal](https://github.com/yhna940/selective-scan-metal),
+[rmsnorm-metal](https://github.com/yhna940/rmsnorm-metal).
+
 ## License
 
 Apache-2.0
