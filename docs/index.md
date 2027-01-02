@@ -26,6 +26,7 @@ Each of these replaces one CUDA-only kernel that transformers loads from the Hub
 | [mamba2-scan-metal](https://yhna940.github.io/mamba2-scan-metal/) | mamba_ssm `mamba_chunk_scan_combined`, `selective_state_update` | Mamba2 |
 | [selective-scan-metal](https://yhna940.github.io/selective-scan-metal/) | mamba_ssm `selective_scan_fn`, `mamba_inner_fn` | Mamba |
 | [rmsnorm-metal](https://yhna940.github.io/rmsnorm-metal/) | RMSNorm layers | Llama, Qwen3, ... |
+| [flash-attn-metal](https://yhna940.github.io/flash-attn-metal/) | flash-attn `flash_attn_func`, `flash_attn_varlen_func` (training) | Llama, Qwen3, Mistral, ... |
 
 ## Install
 
